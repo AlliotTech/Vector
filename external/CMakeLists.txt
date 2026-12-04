@@ -19,6 +19,9 @@ target_include_directories(xz_static PRIVATE ${XZ_INCLUDES})
 option(LSPLANT_BUILD_SHARED OFF)
 option(Plugin.SymbolResolver OFF)
 option(FMT_INSTALL OFF)
+# Vector uses fmt headers, not its optional C++ module. Avoid host std module
+# discovery when cross-compiling with the Android NDK.
+set(FMT_MODULE OFF CACHE BOOL "Build the optional fmt C++ module")
 
 add_subdirectory(dobby)
 add_subdirectory(fmt)

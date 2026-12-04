@@ -1,0 +1,93 @@
+name: ELF mapping fix release
+
+on:
+  push:
+    branches: [fix/3080-anonymous-elf]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: elf-fix-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      VECTOR_BUILD_REPOSITORY: ${{ github.repository }}
+      VECTOR_BUILD_COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 0
+      - name: Keep baseline version code
+        run: git update-ref refs/remotes/origin/master 88f8e1fa
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: seanmiddleditch/gha-setup-ninja@v6
+        with:
+          version: 1.13.2
+      - uses: android-actions/setup-android@v4
+      - name: Configure build and signing
+        env:
+          KEY_STORE: ${{ secrets.KEY_STORE }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          ALIAS: ${{ secrets.ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$KEY_STORE"
+          printf '%s' "$KEY_STORE" | base64 --decode > key.jks
+          {
+            printf 'androidStoreFile=key.jks\n'
+            printf 'androidStorePassword=%s\n' "$KEY_STORE_PASSWORD"
+            printf 'androidKeyAlias=%s\n' "$ALIAS"
+            printf 'androidKeyPassword=%s\n' "$KEY_PASSWORD"
+          } >> gradle.properties
+          mkdir -p ~/.gradle
+          printf 'org.gradle.jvmargs=-Xmx4g -Dfile.encoding=UTF-8\norg.gradle.workers.max=2\n' >> ~/.gradle/gradle.properties
+          rm -rf "${ANDROID_HOME:?}/cmake"
+      - name: Build release module
+        run: ./gradlew :zygisk:zipRelease --stacktrace
+      - name: Verify release package
+        run: |
+          set -euo pipefail
+          mkdir verify
+          unzip -q zygisk/release/Vector-v*-Release.zip -d verify
+          test -s verify/lib/arm64-v8a/libzygisk.so
+          test -s verify/framework/vector.dex
+          test -s verify/daemon.apk
+          test -s verify/manager.apk
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose --print-certs verify/manager.apk
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose --print-certs verify/daemon.apk
+          cat verify/module.prop
+          (cd zygisk/release && sha256sum Vector-v*-Release.zip > SHA256SUMS)
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: vector-3080-elf-fix-release
+          path: zygisk/release/*
+          if-no-files-found: error
+      - name: Publish patched release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          COMMIT: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          tag="elf-fix-3080-${COMMIT:0:8}"
+          notes=$(printf 'Unofficial Release build based on Vector 3080 / 88f8e1fa.\n\nBackports PR #988: use anonymous memory for ELF symbol parsing to avoid protected apps executing the read-only libart.so mapping.\n\nSource: https://github.com/%s/commit/%s\nBuild: %s\n\nSigned with this fork\x27s dedicated key, not the upstream key. Use the bundled manager; an independently installed upstream manager cannot be updated in place with this signature.\n\nNot yet device-tested. Back up Vector configuration and retain the original module ZIP for rollback. Install the Release ZIP through the root manager and reboot.\n' "$REPOSITORY" "$COMMIT" "$RUN_URL")
+          gh release create "$tag" --target "$COMMIT" --prerelease \
+            --title "Vector 3080 + ELF mapping fix (${COMMIT:0:8})" \
+            --notes "$notes" zygisk/release/Vector-v*-Release.zip zygisk/release/SHA256SUMS
+      - name: Remove signing material
+        if: always()
+        run: rm -f key.jks

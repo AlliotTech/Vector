@@ -72,7 +72,18 @@ jobs:
           test -s verify/daemon.apk
           test -s verify/manager.apk
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose --print-certs verify/manager.apk
-          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose --print-certs verify/daemon.apk
+          # The daemon is an unsigned classpath archive loaded by app_process.
+          unzip -t verify/daemon.apk
+          unzip -p verify/daemon.apk classes.dex > "$RUNNER_TEMP/daemon.dex"
+          test -s "$RUNNER_TEMP/daemon.dex"
+          python3 - <<'PY'
+          import hashlib
+          from pathlib import Path
+          root = Path("verify")
+          for checksum in root.rglob("*.sha256"):
+              payload = checksum.with_suffix("")
+              assert hashlib.sha256(payload.read_bytes()).hexdigest() == checksum.read_text().strip(), payload
+          PY
           cat verify/module.prop
           (cd zygisk/release && sha256sum Vector-v*-Release.zip > SHA256SUMS)
       - name: Upload release artifacts

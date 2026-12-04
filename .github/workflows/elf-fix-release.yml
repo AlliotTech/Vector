@@ -34,6 +34,12 @@ jobs:
       - uses: seanmiddleditch/gha-setup-ninja@v6
         with:
           version: 1.13.2
+      - name: Pin CMake for the baseline Android toolchain
+        run: |
+          python3 -m venv "$RUNNER_TEMP/cmake"
+          "$RUNNER_TEMP/cmake/bin/pip" install cmake==3.31.6
+          echo "$RUNNER_TEMP/cmake/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/cmake/bin/python" -c 'import cmake; print("cmake.dir=" + cmake.CMAKE_DATA)' >> local.properties
       - uses: android-actions/setup-android@v4
       - name: Configure build and signing
         env:
